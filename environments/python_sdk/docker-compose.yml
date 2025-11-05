@@ -1,0 +1,10 @@
+version: "3.9"
+services:
+  yumi:
+    image: yumi-dev:py2
+    build: .
+    network_mode: host
+    volumes:
+      - ./work:/work
+    stdin_open: true
+    tty: true
