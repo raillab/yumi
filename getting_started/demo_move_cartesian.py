@@ -1,9 +1,11 @@
 from __future__ import print_function
-from yumi import YumiRobot
+from yumipy import YuMiRobot
 
 if __name__ == "__main__":
-    with YumiRobot() as yumi:
+    yumi = YuMiRobot()
+    try:
         pose = yumi.left.get_pose()
-        pose[0] += 0.01   # +1 cm in X
-        yumi.left.goto_pose(pose, v=20, a=50)
+        yumi.left.goto_pose_delta((0.01, 0.0, 0.0))
         print("Moved 1 cm in X")
+    finally:
+        yumi.stop()
