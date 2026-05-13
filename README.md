@@ -1,12 +1,13 @@
 # YuMi (ABB IRB 14000) Development Environments
 
-Docker-based dev environments for the WitsRobots YuMi (ABB IRB 14000), shipped in three flavors so you can pick the right tool for the job.
+Docker-based dev environments for the WitsRobots YuMi (ABB IRB 14000), shipped in four flavors so you can pick the right tool for the job.
 
 | Environment | Path | Use it for |
 |---|---|---|
 | **Python SDK** (Py2 + `yumipy`) | [`environments/python_sdk/`](environments/python_sdk/) | Direct socket control, scripted demos, vision-to-motion bridges. No ROS overhead. |
 | **ROS 1** (Kinetic + MoveIt) | [`environments/ros/`](environments/ros/) | MoveIt motion planning, RViz, Gazebo simulation, integration with the `kth-ros-pkg/yumi` ecosystem. |
 | **ROS 2** (Humble + MoveIt 2) | [`environments/ros2/`](environments/ros2/) | New projects on a supported distro. ROS 2 YuMi packages are community-maintained — expect to patch URDFs / port driver bindings. |
+| **MuJoCo 3** (Humble + MuJoCo) | [`environments/mujoco/`](environments/mujoco/) | SOTA offline simulation — MuJoCo 3 driving the YuMi URDF, bridged to ROS 2 with an overhead camera. Migration path to MuJoCo MJX for RL. |
 
 This top-level README focuses on the **Python SDK** path (the most direct way to drive YuMi). For ROS workflows, see the per-environment READMEs linked above.
 
