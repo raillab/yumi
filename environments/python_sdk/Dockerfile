@@ -81,6 +81,18 @@ RUN pip install \
       "autolab_core<1.0" \
       "colorlog<5"
 
+# Flask 1.1.x is the last release line with Py2 support. Pin its transitive
+# deps explicitly — Werkzeug 2.x, Jinja2 3.x, MarkupSafe 2.x, click 8.x and
+# itsdangerous 2.x all dropped Py2 without setting Requires-Python, so the
+# resolver picks Py3-only releases by default.
+RUN pip install \
+      "Flask==1.1.4" \
+      "Werkzeug==1.0.1" \
+      "Jinja2==2.11.3" \
+      "MarkupSafe==1.1.1" \
+      "itsdangerous==1.1.0" \
+      "click==7.1.2"
+
 # yumipy (galou fork, RobotWare 6.06).
 # YUMIPY_REF accepts a branch name OR a commit SHA — override with
 #   docker build --build-arg YUMIPY_REF=<sha> .
