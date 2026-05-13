@@ -51,13 +51,20 @@ ls $YUMI_WS/src                  # cloned packages
 # X11 forwarding
 xeyes &
 
-# Display the YuMi URDF in RViz 2 (assuming the description package built)
-ros2 launch yumi_description display.launch.py
+# Display the YuMi URDF in RViz 2. The launch file lives in the local
+# yumi_bringup package — the upstream OrebroUniversity/yumi_description
+# package ships only ROS 1 launch files, so we provide a ROS-2 equivalent.
+ros2 launch yumi_bringup display.launch.py
+
+# Override the URDF path if your fork uses a xacro or a different filename:
+ros2 launch yumi_bringup display.launch.py urdf_file:=urdf/yumi.urdf.xacro
 ```
 
 ---
 
 ## Bundled packages
+
+Cloned from upstream at image-build time:
 
 | Package | Repo | Build arg |
 |---|---|---|
@@ -65,7 +72,13 @@ ros2 launch yumi_description display.launch.py
 | `abb_robot_driver_interfaces` | `ros-industrial/abb_robot_driver_interfaces` | `ABB_DRIVER_REF` |
 | `yumi_description` | `OrebroUniversity/yumi` | `YUMI_DESCRIPTION_REF` |
 
-Override at build time for reproducibility:
+Shipped in-repo under [`overlay/src/`](overlay/src/) and layered on top of the upstream clones:
+
+| Package | What it provides |
+|---|---|
+| `yumi_bringup` | `display.launch.py` for RViz 2 (the upstream `yumi_description` ships only ROS 1 launch files). |
+
+Override the upstream pins at build time for reproducibility:
 
 ```bash
 docker build \
@@ -126,7 +139,7 @@ DDS discovery requires multicast. `--network host` (already set in `build_run.sh
 Run `xhost +local:root` on the host once per X session. For NVIDIA GPUs, install `nvidia-container-toolkit` and add `--gpus all` to the `docker run` line in `build_run.sh`.
 
 **`colcon build` fails on first build**
-The Dockerfile builds best-effort and warns instead of failing the whole image. Inspect failures inside the container:
+The Dockerfile builds best-effort and warns instead of failing the whole image. When the build doesn't produce an `install/setup.bash`, your shell startup prints `[warn] /opt/yumi_ws/install/setup.bash missing — overlay not built.`; if you skip past that warning you'll see `ros2 launch` errors like `Package 'yumi_bringup' not found: searching ['/opt/ros/humble']`. Inspect failures inside the container:
 ```bash
 cd $YUMI_WS
 colcon build --symlink-install --event-handlers console_direct+

@@ -66,8 +66,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-${ROS_DISTRO}-rviz \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir --user pyftpdlib \
- && pip install --no-cache-dir --user --upgrade pyassimp
+# pyftpdlib 1.5.7+ and pyassimp 5.x are Python-3-only and ship pyproject.toml
+# without a setup.py, which pip 8.1.1 (the version on Kinetic / Py2.7) cannot
+# parse. Pin to the last releases that still expose setup.py for Py2.
+RUN pip install --no-cache-dir --user \
+        'pyftpdlib<1.5.7' \
+        'pyassimp<5'
 
 # Initialize the catkin workspace.
 RUN mkdir -p ${YUMI_WS}/src \
@@ -80,7 +84,11 @@ ARG INDUSTRIAL_CORE_REF=kinetic-devel
 ARG ABB_REPO=https://github.com/ros-industrial/abb.git
 ARG ABB_REF=kinetic
 ARG YUMI_REPO=https://github.com/kth-ros-pkg/yumi.git
-ARG YUMI_REF=master
+# kth-ros-pkg/yumi has no `master` branch — the maintainer's default is
+# `egm_modifications`, the most recent and most complete branch (yumi_*
+# packages at 0.0.4). Other available branches: `melodic`, `feature/egm`,
+# `optodaq_sensors`, `project/FACT`.
+ARG YUMI_REF=egm_modifications
 ARG HECTOR_MODELS_REF=indigo-devel
 ARG OPTOFORCE_REF=master
 ARG OPTOFORCE_ROS_REF=master
@@ -88,30 +96,79 @@ ARG ETHERDAQ_REF=master
 ARG FT_TOOLS_REF=master
 
 WORKDIR ${YUMI_WS}/src
-RUN git clone ${INDUSTRIAL_CORE_REPO} \
- && cd industrial_core && git checkout ${INDUSTRIAL_CORE_REF} && cd .. \
- # idempotent C++11 patch — anchored to a stable line, not "line 4"
+
+# Each upstream is cloned in its own RUN so a failure surfaces the exact repo
+# instead of a generic "exit 1" from a fused block. GitHub renamed many
+# default branches from `master` to `main` in 2020-2021; checkout falls back
+# to `main` when the pinned ref is missing.
+
+# --- Required: industrial_core + idempotent C++11 patch -------------------
+RUN echo "[clone] industrial_core (${INDUSTRIAL_CORE_REF})" \
+ && git clone "${INDUSTRIAL_CORE_REPO}" industrial_core \
+ && (cd industrial_core && (git checkout "${INDUSTRIAL_CORE_REF}" || git checkout master || git checkout main \
+        || { echo "[ERROR] industrial_core: no usable branch — available:"; git branch -a; exit 1; })) \
  && if ! grep -q "add_compile_options(-std=c++11)" industrial_core/industrial_trajectory_filters/CMakeLists.txt; then \
         sed -i '/^cmake_minimum_required/a add_compile_options(-std=c++11)' \
             industrial_core/industrial_trajectory_filters/CMakeLists.txt; \
-    fi \
- && git clone ${ABB_REPO} && cd abb && git checkout ${ABB_REF} && cd .. \
- && rm -rf abb/abb_irb4400_support abb/abb_resources \
- && git clone ${YUMI_REPO} && cd yumi && git checkout ${YUMI_REF} && cd .. \
+    fi
+
+# --- Required: abb driver (drop unused IRB models) ------------------------
+RUN echo "[clone] abb (${ABB_REF})" \
+ && git clone "${ABB_REPO}" abb \
+ && (cd abb && (git checkout "${ABB_REF}" || git checkout master || git checkout main \
+        || { echo "[ERROR] abb: no usable branch — available:"; git branch -a; exit 1; })) \
+ && rm -rf abb/abb_irb4400_support abb/abb_resources
+
+# --- Required: yumi (kth-ros-pkg) ----------------------------------------
+# The KTH yumi repo has no master/main — default is egm_modifications. We
+# still try master/main first as a fallback for forks that re-normalised.
+RUN echo "[clone] yumi (${YUMI_REF})" \
+ && git clone "${YUMI_REPO}" yumi \
+ && (cd yumi && (git checkout "${YUMI_REF}" || git checkout master || git checkout main || git checkout egm_modifications \
+        || { echo "[ERROR] yumi: no usable branch — available:"; git branch -a; exit 1; }))
+
+# --- Required: hector_models (gripper / sensor URDFs used by yumi) -------
+RUN echo "[clone] hector_models (${HECTOR_MODELS_REF})" \
  && git clone https://github.com/tu-darmstadt-ros-pkg/hector_models.git \
- && cd hector_models && git checkout ${HECTOR_MODELS_REF} && cd .. \
- && git clone https://github.com/kth-ros-pkg/optoforce.git \
- && cd optoforce && git checkout ${OPTOFORCE_REF} && cd .. \
- && git clone https://github.com/kth-ros-pkg/optoforce_ros.git \
- && cd optoforce_ros && git checkout ${OPTOFORCE_ROS_REF} && cd .. \
- && git clone https://github.com/kth-ros-pkg/etherdaq_ros.git \
- && cd etherdaq_ros && git checkout ${ETHERDAQ_REF} && cd .. \
- && git clone https://github.com/kth-ros-pkg/force_torque_tools.git \
- && cd force_torque_tools && git checkout ${FT_TOOLS_REF}
+ && (cd hector_models && (git checkout "${HECTOR_MODELS_REF}" || git checkout master || git checkout main \
+        || { echo "[ERROR] hector_models: no usable branch — available:"; git branch -a; exit 1; }))
+
+# --- Optional: F/T sensor stacks (kth-ros-pkg) ----------------------------
+# Several of these repos are dormant / renamed / private. They are only
+# useful with the matching hardware, so we log and continue rather than
+# block the whole image on them. catkin_make below skips packages that did
+# not land in src/, so a missing optional repo costs you nothing unless you
+# actually have the sensor.
+RUN set +e; \
+    for entry in \
+        "https://github.com/kth-ros-pkg/optoforce.git|${OPTOFORCE_REF}" \
+        "https://github.com/kth-ros-pkg/optoforce_ros.git|${OPTOFORCE_ROS_REF}" \
+        "https://github.com/kth-ros-pkg/etherdaq_ros.git|${ETHERDAQ_REF}" \
+        "https://github.com/kth-ros-pkg/force_torque_tools.git|${FT_TOOLS_REF}" \
+    ; do \
+        repo="${entry%|*}"; \
+        ref="${entry#*|}"; \
+        dir="$(basename "$repo" .git)"; \
+        echo "[clone-optional] $dir ($ref)"; \
+        if git clone "$repo" "$dir"; then \
+            (cd "$dir" && (git checkout "$ref" || git checkout master || git checkout main)) \
+                || echo "  [warn] $dir: checkout '$ref' (and master/main) failed — leaving on the clone's default branch"; \
+        else \
+            echo "  [warn] $dir: clone of $repo failed — skipping"; \
+            rm -rf "$dir"; \
+        fi; \
+    done; \
+    true
 
 # Build (Release).
 WORKDIR ${YUMI_WS}
 RUN /bin/bash -lc "source /opt/ros/${ROS_DISTRO}/setup.bash && catkin_make -DCMAKE_BUILD_TYPE=Release"
+
+# Helper script: FTP-upload the kth-ros-pkg/yumi RAPID modules onto the
+# controller. Mirrors the python_sdk install_yumi_servers helper, but for
+# the kth driver's modules (RWS + Grippers profiles).
+COPY scripts/install_yumi_kth_servers.py /usr/local/bin/install_yumi_kth_servers
+RUN chmod +x /usr/local/bin/install_yumi_kth_servers
 
 # Auto-source ROS + workspace + drop into /work if mounted.
 RUN echo "export YUMI_WS='${YUMI_WS}'" >> /root/.bashrc \

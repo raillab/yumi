@@ -59,37 +59,28 @@ No ROS is required for this workflow. If you want ROS, see [`environments/ros/`]
 
 1) **Clone this project**.
 
-2) **Build the image**:
+2) **Build and run** the container in one go using the helper script:
 ```bash
 cd environments/python_sdk
-docker build -t yumi-dev:py2 .
+./build_run.sh
 ```
+This builds `yumi-dev:py2`, mounts `environments/python_sdk/work/` from the host as `/work` inside the container (so any script edited on the host shows up live in the container and vice versa), and drops you into an interactive shell with `--network host` for direct controller access. `docker compose up --build` from the same directory does the same thing if you prefer compose.
 
-3) **Run the container** (recommended: host networking + mount your code):
-```bash
-# Replace /path/to/your/code with your local path containing your Python scripts
-# If your host is directly cabled to YuMi's service port, host networking is simplest
+Manual `docker build` / `docker run` still works if you want to mount a different host directory — see `build_run.sh` for the exact invocation.
 
-docker run -it --rm \
-  --network host \
-  -v /path/to/your/code:/work \
-  --name yumi-dev \
-  yumi-dev:py2 bash
-```
-
-4) **Verify Python 2 and yumipy** inside the container (these run automatically on `CMD`, but you can re-check anytime):
+3) **Verify Python 2 and yumipy** inside the container (these run automatically on `CMD`, but you can re-check anytime):
 ```bash
 python -V          # Python 2.7.18
 python -c "import yumipy; print('yumipy OK')"
 ```
 
-5) **Test reachability to the controller** (example IPs shown below — adjust to your setup):
+4) **Test reachability to the controller** (example IPs shown below — adjust to your setup):
 ```bash
 # Example: controller at 192.168.125.1 (XP23), host set to 192.168.125.82/24
 ping -c 2 192.168.125.1
 ```
 
-6) **Run a sample motion script** (see [Move YuMi with Python (examples)](#move-yumi-with-python-examples)).
+5) **Run a sample motion script** (see [Move YuMi with Python (examples)](#move-yumi-with-python-examples)). Drop your `.py` files into `environments/python_sdk/work/` on the host — they appear as `/work/*.py` inside the container, and any edit you make in either place is immediately visible to the other.
 
 ---
 
