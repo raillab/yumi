@@ -51,24 +51,113 @@ echo $YUMI_WS                # /opt/yumi_depends_ws
 ls $YUMI_WS/src              # cloned packages
 ```
 
-## Launching MoveIt + RViz
+## Install RAPID server files on the controller (kth driver)
 
-The `kth-ros-pkg/yumi` package ships several launch files. The most common entry points:
+The `kth-ros-pkg/yumi` driver does **not** use yumipy's `SERVER_LEFT.mod` / `SERVER_RIGHT.mod` modules — it ships its own RAPID code under `yumi_hw/rapid/`. The two stacks are mutually exclusive on the same controller; unload yumipy's modules before loading these (and vice versa to go back).
+
+What the launches need:
+
+| Component | RAPID source | Listens on |
+|---|---|---|
+| Arms (EGM via `yumi_hw_ifce_node`) | `yumi_hw/rapid/RWS/` | RWS tcp/80 (always-on) + EGM/UDP |
+| Grippers (`yumi_gripper_node`) | `yumi_hw/rapid/Grippers/` | tcp/13000 (command) + tcp/13002 (state) |
+| Legacy pure-TCP variant | `yumi_hw/rapid/ABB_driver/` | not used by `yumi_*_traj_*_control.launch` |
+
+### Step 1 — FTP the files to the controller
+
+From inside the container:
+
+```bash
+# Defaults: profiles=rws,grippers, IP=192.168.125.1, FTP=Default User/robotics.
+install_yumi_kth_servers --probe
+
+# Custom IP / explicit profiles:
+install_yumi_kth_servers --ip 192.168.0.50 --profiles rws,grippers,abb_driver --probe
+```
+
+The script:
+- Logs into IRC5 FTP (factory creds `Default User` / `robotics` — anonymous is read-only and will get `550 Permission denied`).
+- Creates `HOME/yumi_kth/rws/`, `HOME/yumi_kth/grippers/`, and (if requested) `HOME/yumi_kth/abb/` on the controller.
+- Uploads each profile into its own subdirectory because `RWS/` and `Grippers/` each ship distinct copies of `ROS_common.sys` / `ROS_messages.sys` (verified with `diff`); a flat upload would silently overwrite them.
+- With `--probe`, TCP-checks the ports each profile will eventually listen on.
+
+After upload but before the pendant work, the probe is expected to show:
+
+```
+[probe] 192.168.125.1:80    -> open                          # RWS, always running
+[probe] 192.168.125.1:13000 -> [Errno 111] Connection refused # gripper command — not yet bound
+[probe] 192.168.125.1:13002 -> [Errno 111] Connection refused # gripper state — not yet bound
+```
+
+### Step 2 — Wire the modules into RAPID tasks at the pendant
+
+Hardware safety interlocks make this step non-automatable. On the pendant:
+
+1. **Unload conflicting modules.** Open Program Editor → Modules. If `SERVER_LEFT` / `SERVER_RIGHT` (yumipy) are loaded in `T_ROB_L` / `T_ROB_R`, unload them first.
+2. **Open the load dialog**: Program Editor → switch to the target task at the top → Modules → File → Load Module → browse to `HOME/yumi_kth/<profile>/`. The same dialog loads `.mod` and `.sys` files; `.sys` files aren't standalone runtime code, they're dependencies (shared constants, message structs, socket helpers, hand state machines) and must live in the **same task** as the `.mod` that imports them.
+3. **Load this exact file → task mapping**. Every `.mod` below declares its own `PROC main()`, so each `.mod` must live in its own task — they cannot share. The `.sys` files attach to the task that holds the `.mod` which uses them.
+
+   | File | Source | Target task |
+   |---|---|---|
+   | `ROS_motion_left.mod` | `rws/` | `T_ROB_L` |
+   | `ROS_motion_right.mod` | `rws/` | `T_ROB_R` |
+   | `ROS_stateServer.mod` | `rws/` | **dedicated SEMISTATIC task** — e.g. `T_BCK1` / `T_ROS_STATE`. **Not** `T_ROB_L/R` (they already hold a `main`). |
+   | `ROS_common.sys`, `ROS_messages.sys`, `ROS_socket.sys` (RWS copies) | `rws/` | every task that loaded any RWS `.mod` above |
+   | `GripperMotion_left.mod` + `HandDriver_left.sys` | `grippers/` | left-gripper task (e.g. `T_ROB_L_HAND`) |
+   | `GripperMotion_right.mod` + `HandDriver_right.sys` | `grippers/` | right-gripper task (e.g. `T_ROB_R_HAND`) |
+   | `Gripper_motionServer.mod` | `grippers/` | gripper background task — binds **tcp/13000** |
+   | `Gripper_stateServer.mod` | `grippers/` | gripper background task — binds **tcp/13002** |
+   | `ROS_common.sys`, `ROS_messages.sys`, `ROS_socket.sys` (Grippers copies) | `grippers/` | every task that loaded any gripper `.mod` above |
+
+   > ⚠️ `rws/ROS_common.sys` and `grippers/ROS_common.sys` both declare `MODULE ROS_common` and **cannot coexist in the same RAPID task** — that is why the kth driver expects separate gripper tasks. If your controller's task list (Quickset → Tasks) has no `*_HAND` / gripper tasks, you will need to add them in System Parameters or merge the two `ROS_common.sys` files by hand.
+
+   **If a target task doesn't exist** (e.g. no SEMISTATIC task for `ROS_stateServer`, no `*_HAND` tasks), add it via System Parameters → Configuration → Controller → Task → Add. For the state server a minimal config is:
+
+   ```
+   Name        = T_ROS_STATE
+   Type        = SEMISTATIC
+   TrustLevel  = NoSafety
+   Main entry  = main
+   Use Mechanical Unit Group = <blank>   ; state server only reads joint values
+   ```
+
+   After saving the System Parameters entry, **I-start** the controller (Restart → Advanced → **Reset System**, *not* the default "Restart" or "Reset RAPID" — those keep the old task topology and the new task won't appear). The I-start re-reads `SYS.cfg` and applies the new task; modules previously loaded via "Load Module" into other tasks may need to be re-loaded afterward (the `.mod` / `.sys` files themselves stay on disk in `HOME/yumi_kth/`).
+
+   > After the I-start IRC5 will print *"default mechanical unit group used and task performs no movement by mechanical unit but can read motion data"* — this is informational, not an error. The state server only needs to read joint values (`CJointT`), which is exactly what that capability allows. Leaving the MUG blank is correct.
+   >
+   > If the task still doesn't appear after I-start, you've hit the multitasking license cap (YuMi RW6 typically allows ~6 NORMAL/SEMISTATIC tasks total). Drop an unused stock task (e.g. an unused `T_ROB1`) or reuse an existing SEMISTATIC slot instead of adding a new one.
+
+4. **Resolve "routine name `main` is ambiguous".** Every kth `.mod` declares its own `PROC main()`, and so does ABB's factory `Module1` in every fresh task. Two `main`s in one task gives that error and blocks PP-to-Main. For every task you loaded kth code into, either:
+   - **Unload `Module1`** (Program Editor → task → Modules → select `Module1` → File → Unload Module), or
+   - **Rename its `main`** (Program Editor → `Module1` → Routines → `main` → Edit → Rename to `main_old`).
+
+   If the error persists after that, you've put two kth `.mod` files with `main` into the same task — most often `GripperMotion_*` loaded next to `ROS_motion_*`. Move the gripper code into a dedicated hand task.
+
+5. **PP to Main** on every modified task.
+6. **Motors On.**
+7. **Manual**: hold the enabling device. **Auto**: confirm permission to start.
+8. **Press Play (▶)**.
+
+### Step 3 — Verify and launch
+
+Back in the container:
+
+```bash
+install_yumi_kth_servers --probe --profiles grippers   # both ports should now be "open"
+nc -zv 192.168.125.1 80 13000 13002                    # belt-and-suspenders check
+```
+
+If all three ports are open, you can run the launch:
 
 ```bash
 # Simulation only — Gazebo + MoveIt + RViz
 roslaunch yumi_launch yumi_gazebo_traj_pos_control.launch
 
-# Real robot — assumes RAPID SERVER_LEFT/RIGHT modules are running on YuMi
-roslaunch yumi_launch yumi_traj_pos_control.launch \
-    robot_ip:=192.168.125.1
+# Real robot — assumes the steps above are complete
+roslaunch yumi_launch yumi_traj_pos_control.launch robot_ip:=192.168.125.1
 ```
 
-Adjust `robot_ip` to match the controller's XP23 IP. Verify reachability first:
-
-```bash
-ping -c 2 192.168.125.1
-```
+`install_yumi_kth_servers --help` shows all flags (custom credentials, source dir, opt-in profiles). Adjust `robot_ip` to match the controller's XP23 IP; `ping -c 2 <ip>` is a fast sanity check before launching.
 
 ---
 
@@ -129,9 +218,11 @@ RUN curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key | 
 - Confirm `DISPLAY` is set inside the container (`echo $DISPLAY`).
 - For NVIDIA GPUs, install `nvidia-container-toolkit` and add `--gpus all` to the docker run command in `build_run.sh`.
 
-**MoveIt cannot connect to the robot**
-- Ensure the RAPID `SERVER_LEFT.mod` and `SERVER_RIGHT.mod` modules are loaded and running on the controller (see top-level [README](../../README.md#install-rapid-server-files-on-the-controller)).
-- Both arms' tasks must show **Started** on the teach pendant.
+**`yumi_traj_pos_control.launch` floods with "failed to receive message length / not connected / bytes not sent"**
+The gripper TCP client is retrying because tcp/13000 and tcp/13002 aren't listening. Either the kth-ros-pkg RAPID modules haven't been uploaded (run `install_yumi_kth_servers --probe`) or they've been uploaded but not loaded into running tasks at the pendant. See [Install RAPID server files on the controller](#install-rapid-server-files-on-the-controller-kth-driver) above for the full procedure. After loading, the probe should show tcp/13000 and tcp/13002 as `open`.
+
+**`install_yumi_kth_servers` fails with 550 Permission denied on STOR**
+Anonymous FTP is read-only on most IRC5 setups. Re-run with `--user "Default User" --pw robotics` (the factory account).
 
 **`industrial_trajectory_filters` build fails with C++11 errors**
 The Dockerfile patches in `add_compile_options(-std=c++11)` after `cmake_minimum_required`. If you replaced that file by hand, either re-apply the patch or use a newer fork of `industrial_core`.

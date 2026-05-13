@@ -85,6 +85,11 @@ RUN set -eux; \
         (cd yumi_description && git checkout "${YUMI_DESCRIPTION_REF}") || \
         echo "[warn] yumi_description clone failed — continuing"
 
+# Local overlay packages live in the repo (under environments/ros2/overlay/)
+# and are layered on top of the upstream clones. yumi_bringup ships the
+# display.launch.py that the upstream ROS 1 yumi_description package omits.
+COPY overlay/src ${YUMI_WS}/src/
+
 # Resolve dependencies (best-effort) and build. We keep the build step
 # tolerant because ROS 2 YuMi packages frequently need user patches.
 WORKDIR ${YUMI_WS}
@@ -96,9 +101,17 @@ RUN apt-get update \
 RUN /bin/bash -lc "source /opt/ros/${ROS_DISTRO}/setup.bash && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release" \
  || echo "[warn] colcon build had errors — rebuild after editing /work or /opt/yumi_ws/src"
 
-# Auto-source ROS + workspace and drop into /work if mounted.
+# Auto-source ROS + workspace and drop into /work if mounted. If the overlay
+# never built (community packages drift, rosdep gap, etc.) the in-image colcon
+# step warns instead of failing — surface that loudly on shell startup so the
+# user does not silently get a "package not found" later.
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc \
- && echo "[ -f ${YUMI_WS}/install/setup.bash ] && source ${YUMI_WS}/install/setup.bash" >> /root/.bashrc \
+ && echo "if [ -f ${YUMI_WS}/install/setup.bash ]; then" >> /root/.bashrc \
+ && echo "  source ${YUMI_WS}/install/setup.bash" >> /root/.bashrc \
+ && echo "else" >> /root/.bashrc \
+ && echo "  echo \"[warn] ${YUMI_WS}/install/setup.bash missing — overlay not built.\"" >> /root/.bashrc \
+ && echo "  echo \"        Rebuild with:  cd ${YUMI_WS} && colcon build --symlink-install --event-handlers console_direct+\"" >> /root/.bashrc \
+ && echo "fi" >> /root/.bashrc \
  && echo "[ -d /work ] && cd /work" >> /root/.bashrc
 
 WORKDIR ${YUMI_WS}

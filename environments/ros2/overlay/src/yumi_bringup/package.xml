@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>yumi_bringup</name>
+  <version>0.0.1</version>
+  <description>
+    Launch helpers for the community yumi_description package on ROS 2.
+    Provides a display.launch.py equivalent since the upstream
+    OrebroUniversity/yumi package only ships ROS 1 launch files.
+  </description>
+  <maintainer email="dev@wits.example">YuMi Dev</maintainer>
+  <license>BSD-3-Clause</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>yumi_description</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
